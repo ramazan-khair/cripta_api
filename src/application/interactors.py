@@ -3,9 +3,17 @@ from src.application.interfaces import (
     IdempotencyGateway,
     IdempotencyKeyGenerator,
     MarketChartGateway,
+    MarketChartHistorySaver,
+    MarketChartPublisher,
     TransactionManager,
+    UUIDGenerator,
 )
-from src.application.schemas import MarketChartRequest, MarketChartSchema
+from src.application.schemas import (
+    MarketChartReceivedEvent,
+    MarketChartRequest,
+    MarketChartRequestEvent,
+    MarketChartSchema,
+)
 
 
 class GetMarketChartInteractor:
@@ -13,11 +21,15 @@ class GetMarketChartInteractor:
         self,
         market_chart_gateway: MarketChartGateway,
         idempotency_gateway: IdempotencyGateway,
+        market_chart_publisher: MarketChartPublisher,
+        uuid_generator: UUIDGenerator,
         idempotency_key_generator: IdempotencyKeyGenerator,
         transaction_manager: TransactionManager,
     ) -> None:
         self.market_chart_gateway = market_chart_gateway
         self.idempotency_gateway = idempotency_gateway
+        self.market_chart_publisher = market_chart_publisher
+        self.uuid_generator = uuid_generator
         self.idempotency_key_generator = idempotency_key_generator
         self.transaction_manager = transaction_manager
 
@@ -42,4 +54,33 @@ class GetMarketChartInteractor:
 
         await self.transaction_manager.commit()
 
+        event = MarketChartReceivedEvent(
+            event_id=self.uuid_generator(),
+            request=MarketChartRequestEvent(
+                coin_id=data.coin_id,
+                vs_currency=data.vs_currency,
+                from_timestamp=data.from_timestamp,
+                to_timestamp=data.to_timestamp,
+                interval=data.interval,
+                precision=data.precision,
+            ),
+            response=response,
+        )
+
+        await self.market_chart_publisher.publish(event)
+
         return response
+
+
+class SaveMarketChartHistoryInteractor:
+    def __init__(
+        self,
+        history_saver: MarketChartHistorySaver,
+    ) -> None:
+        self.history_saver = history_saver
+
+    async def __call__(
+        self,
+        event: MarketChartReceivedEvent,
+    ) -> None:
+        await self.history_saver.save(event)

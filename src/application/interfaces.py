@@ -1,6 +1,18 @@
 from typing import Protocol
+from uuid import UUID
 
-from src.application.schemas import MarketChartRequest, MarketChartSchema
+from src.application.schemas import MarketChartReceivedEvent, MarketChartRequest, MarketChartSchema
+
+
+class MarketChartPublisher(Protocol):
+    async def publish(self, event: MarketChartReceivedEvent) -> None: ...
+
+
+class MarketChartHistorySaver(Protocol):
+    async def save(
+        self,
+        event: MarketChartReceivedEvent,
+    ) -> None: ...
 
 
 class MarketChartGateway(Protocol):
@@ -26,6 +38,10 @@ class IdempotencyGateway(Protocol):
     ) -> None: ...
 
     async def delete(self, key: str) -> None: ...
+
+
+class UUIDGenerator(Protocol):
+    def __call__(self) -> UUID: ...
 
 
 class IdempotencyKeyGenerator(Protocol):

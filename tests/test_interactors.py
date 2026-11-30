@@ -1,5 +1,7 @@
 import asyncio
 from dataclasses import asdict
+from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -26,6 +28,8 @@ def build_interactor(
         idempotency_gateway=PostgresIdempotencyGateway(session),
         idempotency_key_generator=Sha256IdempotencyKeyGenerator(),
         transaction_manager=session,
+        market_chart_publisher=AsyncMock(),
+        uuid_generator=uuid4,
     )
 
 
