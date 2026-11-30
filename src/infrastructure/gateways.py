@@ -1,11 +1,12 @@
 import httpx
+from faststream.rabbit import RabbitBroker
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.application.schemas import MarketChartRequest, MarketChartSchema
+from src.application.schemas import MarketChartReceivedEvent, MarketChartRequest, MarketChartSchema
 from src.config import Config
-from src.infrastructure.persistence.models import IdempotencyRecord
+from src.infrastructure.persistence.models import History, IdempotencyRecord
 
 
 class CoinGeckoGateway:
@@ -87,3 +88,46 @@ class PostgresIdempotencyGateway:
         statement = delete(IdempotencyRecord).where(IdempotencyRecord.idempotency_key == key)
 
         await self.session.execute(statement)
+
+
+class RabbitMarketChartPublisher:
+    def __init__(self, broker: RabbitBroker) -> None:
+        self.broker = broker
+
+    async def publish(
+        self,
+        event: MarketChartReceivedEvent,
+    ) -> None:
+        await self.broker.publish(
+            event.model_dump(mode="json"),
+            queue="market_chart_received",
+        )
+
+
+class PostgresMarketChartHistoryGateway:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def save(
+        self,
+        event: MarketChartReceivedEvent,
+    ) -> None:
+        statement = (
+            insert(History)
+            .values(
+                event_id=event.event_id,
+                coin_id=event.request.coin_id,
+                vs_currency=event.request.vs_currency,
+                from_timestamp=event.request.from_timestamp,
+                to_timestamp=event.request.to_timestamp,
+                interval=event.request.interval,
+                precision=event.request.precision,
+                request_data=event.request.model_dump(mode="json"),
+                response_data=event.response.model_dump(mode="json"),
+            )
+            .on_conflict_do_nothing(
+                index_elements=[History.event_id],
+            )
+        )
+        await self.session.execute(statement)
+        await self.session.commit()

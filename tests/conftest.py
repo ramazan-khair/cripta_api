@@ -2,7 +2,7 @@ import asyncio
 import os
 import sys
 from collections.abc import AsyncGenerator
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -17,7 +17,6 @@ from src.application.schemas import MarketChartRequest, MarketChartSchema
 from src.config import Config, PostgresConfig
 from src.controllers.http import router
 from src.infrastructure.persistence.base import Base
-from src.infrastructure.persistence.models import IdempotencyRecord  # noqa: F401
 from src.ioc import AppProvider
 
 if sys.platform == "win32":
@@ -172,6 +171,10 @@ def api_app(
         @provide(scope=Scope.APP)
         def get_session_maker(self) -> async_sessionmaker[AsyncSession]:
             return session_maker
+
+        @provide(scope=Scope.APP)
+        def get_market_chart_publisher(self) -> interfaces.MarketChartPublisher:
+            return AsyncMock()
 
     container = make_async_container(
         TestAppProvider(),
