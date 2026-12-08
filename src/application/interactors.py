@@ -76,11 +76,15 @@ class SaveMarketChartHistoryInteractor:
     def __init__(
         self,
         history_saver: MarketChartHistorySaver,
+        transaction_manager: TransactionManager,
     ) -> None:
         self.history_saver = history_saver
+        self.transaction_manager = transaction_manager
 
     async def __call__(
         self,
         event: MarketChartReceivedEvent,
     ) -> None:
         await self.history_saver.save(event)
+
+        await self.transaction_manager.commit()

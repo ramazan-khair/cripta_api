@@ -15,6 +15,7 @@ from src.application.interfaces import (
     MarketChartGateway,
     MarketChartHistorySaver,
     MarketChartPublisher,
+    TransactionManager,
     UUIDGenerator,
 )
 from src.config import Config
@@ -115,7 +116,9 @@ class AppProvider(Provider):
     def get_save_market_chart_history_interactor(
         self,
         history_saver: MarketChartHistorySaver,
+        transaction_manager: TransactionManager,
     ) -> SaveMarketChartHistoryInteractor:
         return SaveMarketChartHistoryInteractor(
             history_saver=history_saver,
+            transaction_manager=transaction_manager,
         )

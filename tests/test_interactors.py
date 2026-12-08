@@ -1,34 +1,36 @@
 import asyncio
 from dataclasses import asdict
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from faststream.rabbit import RabbitBroker
 from sqlalchemy import delete, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.application.exceptions import IdempotencyRequestInProgress
 from src.application.idempotency import Sha256IdempotencyKeyGenerator
 from src.application.interactors import GetMarketChartInteractor
 from src.application.schemas import MarketChartRequest, MarketChartSchema
 from src.config import Config
-from src.infrastructure.gateways import CoinGeckoGateway, PostgresIdempotencyGateway
+from src.infrastructure.gateways import (
+    CoinGeckoGateway,
+    PostgresIdempotencyGateway,
+    RabbitMarketChartPublisher,
+)
 from src.infrastructure.persistence.models import IdempotencyRecord
 
 
 def build_interactor(
-    session: AsyncSession,
-    http_client: httpx.AsyncClient,
-    config: Config,
+    session: AsyncSession, http_client: httpx.AsyncClient, config: Config, broker: RabbitBroker
 ) -> GetMarketChartInteractor:
     return GetMarketChartInteractor(
         market_chart_gateway=CoinGeckoGateway(http_client, config),
         idempotency_gateway=PostgresIdempotencyGateway(session),
         idempotency_key_generator=Sha256IdempotencyKeyGenerator(),
         transaction_manager=session,
-        market_chart_publisher=AsyncMock(),
+        market_chart_publisher=RabbitMarketChartPublisher(broker),
         uuid_generator=uuid4,
     )
 
@@ -49,6 +51,7 @@ async def test_repeated_request_returns_persisted_response_without_second_upstre
     market_chart_request: MarketChartRequest,
     market_chart_response: MarketChartSchema,
     coingecko_config: Config,
+    broker: RabbitBroker,
 ) -> None:
     upstream_requests: list[httpx.Request] = []
 
@@ -57,7 +60,7 @@ async def test_repeated_request_returns_persisted_response_without_second_upstre
         return httpx.Response(200, json=market_chart_response.model_dump(mode="json"))
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        interactor = build_interactor(session, client, coingecko_config)
+        interactor = build_interactor(session, client, coingecko_config, broker)
 
         first_result = await interactor(market_chart_request)
         second_result = await interactor(market_chart_request)
@@ -76,6 +79,7 @@ async def test_request_with_reserved_key_and_no_response_is_reported_as_in_progr
     session: AsyncSession,
     market_chart_request: MarketChartRequest,
     coingecko_config: Config,
+    broker: RabbitBroker,
 ) -> None:
     key_generator = Sha256IdempotencyKeyGenerator()
     idempotency_gateway = PostgresIdempotencyGateway(session)
@@ -91,7 +95,7 @@ async def test_request_with_reserved_key_and_no_response_is_reported_as_in_progr
         return httpx.Response(200, json={})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        interactor = build_interactor(session, client, coingecko_config)
+        interactor = build_interactor(session, client, coingecko_config, broker)
 
         with pytest.raises(IdempotencyRequestInProgress):
             await interactor(market_chart_request)
@@ -107,6 +111,7 @@ async def test_upstream_failure_releases_key_and_allows_retry(
     market_chart_request: MarketChartRequest,
     market_chart_response: MarketChartSchema,
     coingecko_config: Config,
+    broker: RabbitBroker,
 ) -> None:
     upstream_requests: list[httpx.Request] = []
 
@@ -118,7 +123,7 @@ async def test_upstream_failure_releases_key_and_allows_retry(
         return httpx.Response(200, json=market_chart_response.model_dump(mode="json"))
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        interactor = build_interactor(session, client, coingecko_config)
+        interactor = build_interactor(session, client, coingecko_config, broker)
         idempotency_gateway = PostgresIdempotencyGateway(session)
         key = Sha256IdempotencyKeyGenerator()(market_chart_request)
 
@@ -140,14 +145,11 @@ async def test_upstream_failure_releases_key_and_allows_retry(
 @pytest.mark.asyncio
 async def test_concurrent_identical_requests_share_one_upstream(
     api_app: FastAPI,
-    session_maker: async_sessionmaker[AsyncSession],
+    session: AsyncSession,
     market_chart_request: MarketChartRequest,
     market_chart_response: MarketChartSchema,
     upstream_requests: list[httpx.Request],
 ) -> None:
-    async with session_maker() as session:  # TODO: test isolation
-        await remove_idempotency_record(session, market_chart_request)
-
     query_params = asdict(market_chart_request)
     query_params.pop("coin_id")
 

@@ -130,4 +130,3 @@ class PostgresMarketChartHistoryGateway:
             )
         )
         await self.session.execute(statement)
-        await self.session.commit()

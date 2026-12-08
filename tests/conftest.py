@@ -2,21 +2,27 @@ import asyncio
 import os
 import sys
 from collections.abc import AsyncGenerator
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
+import dishka_faststream
 import httpx
 import pytest
 import pytest_asyncio
 from dishka import AsyncContainer, Provider, Scope, make_async_container, provide
 from dishka.integrations.fastapi import setup_dishka
 from fastapi import FastAPI
+from faststream import FastStream
+from faststream.rabbit import RabbitBroker
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from src.application import interfaces
 from src.application.schemas import MarketChartRequest, MarketChartSchema
-from src.config import Config, PostgresConfig
+from src.config import Config, PostgresConfig, RabbitMQConfig
+from src.controllers.amqp import router as amqp_router
 from src.controllers.http import router
+from src.infrastructure.gateways import RabbitMarketChartPublisher
 from src.infrastructure.persistence.base import Base
+from src.infrastructure.resources.broker import new_broker
 from src.ioc import AppProvider
 
 if sys.platform == "win32":
@@ -34,6 +40,60 @@ def postgres_config() -> PostgresConfig:
         POSTGRES_POOL_SIZE=int(os.environ.get("POSTGRES_POOL_SIZE", "5")),
         POSTGRES_MAX_OVERFLOW=int(os.environ.get("POSTGRES_MAX_OVERFLOW", "10")),
     )
+
+
+@pytest.fixture(scope="session")
+def rabbitmq_config() -> RabbitMQConfig:
+    return RabbitMQConfig(
+        RABBITMQ_HOST=os.environ["RABBITMQ_HOST"],
+        RABBITMQ_PORT=int(os.environ["RABBITMQ_PORT"]),
+        RABBITMQ_USER=os.environ["RABBITMQ_USER"],
+        RABBITMQ_PASSWORD=os.environ["RABBITMQ_PASSWORD"],
+    )
+
+
+@pytest_asyncio.fixture(scope="function", loop_scope="function")
+async def broker(rabbitmq_config: RabbitMQConfig) -> AsyncGenerator[RabbitBroker]:
+    rabbit_broker = new_broker(rabbitmq_config)
+
+    await rabbit_broker.start()
+
+    try:
+        yield rabbit_broker
+    finally:
+        await rabbit_broker.stop()
+
+
+@pytest_asyncio.fixture(scope="function", loop_scope="function")
+async def e2e_broker(
+    coingecko_config: Config,
+) -> AsyncGenerator[RabbitBroker]:
+    rabbit_broker = new_broker(coingecko_config.rabbitmq)
+    rabbit_broker.include_router(amqp_router)
+
+    container = make_async_container(
+        AppProvider(),
+        context={
+            Config: coingecko_config,
+            RabbitBroker: rabbit_broker,
+        },
+    )
+
+    faststream_app = FastStream(rabbit_broker)
+
+    dishka_faststream.setup_dishka(
+        container,
+        faststream_app,
+        auto_inject=True,
+    )
+
+    await rabbit_broker.start()
+
+    try:
+        yield rabbit_broker
+    finally:
+        await rabbit_broker.stop()
+        await container.close()
 
 
 @pytest_asyncio.fixture(scope="session")
@@ -159,6 +219,7 @@ def api_app(
     session_maker: async_sessionmaker[AsyncSession],
     coingecko_config: Config,
     upstream_transport: httpx.AsyncBaseTransport,
+    e2e_broker: RabbitBroker,
 ) -> FastAPI:
     class TestAppProvider(AppProvider):
         @provide(scope=Scope.APP)
@@ -173,12 +234,18 @@ def api_app(
             return session_maker
 
         @provide(scope=Scope.APP)
-        def get_market_chart_publisher(self) -> interfaces.MarketChartPublisher:
-            return AsyncMock()
+        def get_market_chart_publisher(
+            self,
+            broker: RabbitBroker,
+        ) -> interfaces.MarketChartPublisher:
+            return RabbitMarketChartPublisher(broker)
 
     container = make_async_container(
         TestAppProvider(),
-        context={Config: coingecko_config},
+        context={
+            Config: coingecko_config,
+            RabbitBroker: e2e_broker,
+        },
     )
 
     app = FastAPI()
