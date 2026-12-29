@@ -1,8 +1,17 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, func
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Numeric,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -40,11 +49,48 @@ class History(Base):
     interval: Mapped[str | None] = mapped_column(nullable=True)
     precision: Mapped[str | None] = mapped_column(nullable=True)
 
-    request_data: Mapped[dict[str, Any]] = mapped_column(
-        JSONB,
+
+class HistoryPoint(Base):
+    __tablename__ = "history_points"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "history_id",
+            "metric",
+            "position",
+            name="uq_history_points_history_metric_position",
+        ),
+        CheckConstraint(
+            "metric IN ('prices', 'market_caps', 'total_volumes')",
+            name="ch_history_points_metric",
+        ),
+        CheckConstraint(
+            "position > 0",
+            name="ck_history_points_position",
+        ),
+    )
+
+    history_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "history.id",
+            ondelete="CASCADE",
+        ),
         nullable=False,
     )
-    response_data: Mapped[dict[str, Any]] = mapped_column(
-        JSONB,
+
+    metric: Mapped[str] = mapped_column(nullable=False)
+
+    position: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+    )
+
+    timestamp_ms: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+    )
+
+    value: Mapped[Decimal] = mapped_column(
+        Numeric,
         nullable=False,
     )

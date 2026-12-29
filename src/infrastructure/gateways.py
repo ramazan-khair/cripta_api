@@ -1,3 +1,6 @@
+from decimal import Decimal
+from math import isfinite
+
 import httpx
 from faststream.rabbit import RabbitBroker
 from sqlalchemy import delete, select, update
@@ -6,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.application.schemas import MarketChartReceivedEvent, MarketChartRequest, MarketChartSchema
 from src.config import Config
-from src.infrastructure.persistence.models import History, IdempotencyRecord
+from src.infrastructure.persistence.models import History, HistoryPoint, IdempotencyRecord
 
 
 class CoinGeckoGateway:
@@ -122,11 +125,46 @@ class PostgresMarketChartHistoryGateway:
                 to_timestamp=event.request.to_timestamp,
                 interval=event.request.interval,
                 precision=event.request.precision,
-                request_data=event.request.model_dump(mode="json"),
-                response_data=event.response.model_dump(mode="json"),
             )
             .on_conflict_do_nothing(
                 index_elements=[History.event_id],
             )
+            .returning(History.id)
         )
-        await self.session.execute(statement)
+        result = await self.session.execute(statement)
+
+        history_id = result.scalar_one_or_none()
+
+        if history_id is None:
+            return
+
+        metrics = {
+            "prices": event.response.prices,
+            "market_caps": event.response.market_caps,
+            "total_volumes": event.response.total_volumes,
+        }
+
+        points = []
+
+        for metric, values in metrics.items():
+            for position, point in enumerate(values, start=1):
+                timestamp, value = point
+
+                if not isfinite(timestamp) or not timestamp.is_integer() or not isfinite(value):
+                    raise ValueError(f"Invalid history point: {metric}")
+
+                points.append(
+                    {
+                        "history_id": history_id,
+                        "metric": metric,
+                        "position": position,
+                        "timestamp_ms": int(timestamp),
+                        "value": Decimal(str(value)),
+                    }
+                )
+
+        if points:
+            await self.session.execute(
+                insert(HistoryPoint),
+                points,
+            )
