@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.application.idempotency import Sha256IdempotencyKeyGenerator
 from src.application.schemas import MarketChartRequest, MarketChartSchema
-from src.infrastructure.persistence.models import History, IdempotencyRecord
+from src.infrastructure.persistence.models import History, HistoryPoint, IdempotencyRecord
 
 
 @pytest.mark.asyncio
@@ -85,8 +85,38 @@ async def test_market_chart_request_is_saved_to_idempotency_and_history(
         assert history_record.vs_currency == unique_request.vs_currency
         assert history_record.from_timestamp == unique_request.from_timestamp
         assert history_record.to_timestamp == unique_request.to_timestamp
-        assert history_record.request_data == asdict(unique_request)
-        assert history_record.response_data == market_chart_response.model_dump(mode="json")
+        assert history_record.interval == unique_request.interval
+        assert history_record.precision == unique_request.precision
+
+        async with session_maker() as session:
+            result = await session.execute(
+                select(HistoryPoint)
+                .where(
+                    HistoryPoint.history_id == history_record.id,
+                )
+                .order_by(
+                    HistoryPoint.metric,
+                    HistoryPoint.position,
+                )
+            )
+
+            points = result.scalars().all()
+
+        restored_response: dict[str, list[list[float]]] = {
+            "prices": [],
+            "market_caps": [],
+            "total_volumes": [],
+        }
+
+        for point in points:
+            restored_response[point.metric].append(
+                [
+                    point.timestamp_ms,
+                    float(point.value),
+                ]
+            )
+
+        assert restored_response == market_chart_response.model_dump(mode="json")
 
     finally:
         async with session_maker() as session:
